@@ -1,0 +1,236 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { dialog, type BrowserWindow } from 'electron';
+import { maxReplayLine, parseReplayFrame } from './peoplecounter-frame.mjs';
+
+import { readDirection, saveDirection, stageDirection } from './direction-settings.mjs';
+
+type Snapshot = ReturnType<typeof parseReplayFrame>['snapshot'];
+type Mode = 'camera' | 'replay';
+type Phase = 'idle' | 'starting' | 'running' | 'reconnecting' | 'stopping' | 'complete' | 'stopped' | 'error';
+type VideoError = 'environment' | 'cameraConfig' | 'file' | 'analysis' | 'timeout' | 'cleanup';
+type JobView = { phase: Phase; mode?: Mode; error?: VideoError; preview?: string; snapshot?: Snapshot };
+export type VideoAnalysisView = JobView & {
+  revision: number; cameraConfigured: boolean; replayAvailable: boolean; cameraSnapshot?: Snapshot;
+};
+const videoExtensions = ['mp4', 'avi', 'mkv', 'mov'];
+const startTimeout = 55_000;
+const replayFrameTimeout = 30_000;
+const liveFrameTimeout = 10_000;
+const reconnectTimeout = 40_000;
+const stopGrace = 5_000;
+const maxCameraConfigBytes = 16 * 1024;
+const disconnectedSignal = '{"signal":"disconnected"}';
+
+function isLocalAbsolute(file: string) {
+  return process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(file) : path.isAbsolute(file) && !file.startsWith('//');
+}
+
+async function readCameraSource(configPath: string) {
+  if (!isLocalAbsolute(configPath)) throw new Error('Invalid camera configuration');
+  const resolved = await realpath(configPath);
+  if (!isLocalAbsolute(resolved) || !(await stat(resolved)).isFile()) throw new Error('Invalid camera configuration');
+  const file = await open(resolved, 'r');
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || metadata.size > maxCameraConfigBytes) throw new Error('Invalid camera configuration');
+    const buffer = Buffer.alloc(maxCameraConfigBytes + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > maxCameraConfigBytes) throw new Error('Camera configuration too long');
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)).replace(/\r?\n$/, '');
+    if (!/^rtsps?:\/\//i.test(source) || source.length > 4096 || /[\s\u0000-\u001f\u007f\\#]/.test(source) || !new URL(source).hostname) {
+      throw new Error('Invalid camera source');
+    }
+    return source;
+  } finally { await file.close(); }
+}
+
+export class PeopleCounterVideo {
+  private view: JobView = { phase: 'idle' };
+  private revision = 0;
+  private cameraSnapshot?: Snapshot;
+  private returnToCamera?: JobView;
+  private preflight?: { mode: Mode; cancelled: boolean };
+  private closing = false;
+  private job?: { stop: () => void; done: Promise<void> };
+
+  constructor(private readonly bridge: string, private readonly root?: string, private readonly executable?: string,
+    private readonly cameraConfigPath?: string, private readonly directionFolder?: string) {}
+
+  get cameraConfigured() { return Boolean(this.cameraConfigPath); }
+  async directionSettings(value?: { line: unknown }) {
+    if (!this.cameraConfigPath || !this.directionFolder) throw new Error('Camera not configured');
+    try {
+      const source = await readCameraSource(this.cameraConfigPath);
+      if (value) await saveDirection(this.directionFolder, source, value.line);
+      else return await readDirection(this.directionFolder, source);
+    } catch { throw new Error('Direction settings unavailable'); }
+  }
+  read(): VideoAnalysisView {
+    return { ...this.view, revision: this.revision, cameraConfigured: this.cameraConfigured,
+      replayAvailable: Boolean(this.root), cameraSnapshot: this.cameraSnapshot };
+  }
+
+  private update(view: JobView) { this.view = view; this.revision++; }
+  choose(owner: BrowserWindow) { return this.start(owner, 'replay'); }
+  startCamera(owner: BrowserWindow) { return this.start(owner, 'camera'); }
+
+  private async start(owner: BrowserWindow, mode: Mode) {
+    if (this.closing || this.preflight || this.job || owner.isDestroyed() || this.view.mode === 'replay' ||
+        (mode === 'camera' ? !this.cameraConfigPath : !this.root)) return this.read();
+    const request = this.preflight = { mode, cancelled: false };
+    const cancelled = () => this.closing || request.cancelled || owner.isDestroyed();
+    const previous = this.view;
+    if (mode === 'camera') this.update({ mode, phase: 'starting' });
+    let directory: string | undefined;
+    let failure: VideoError = 'environment';
+    try {
+      if (!this.root || !isLocalAbsolute(this.root)) throw new Error('Invalid analyst root');
+      const root = await realpath(this.root);
+      const python = this.executable || path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+      if (!isLocalAbsolute(root) || !isLocalAbsolute(python) || !isLocalAbsolute(await realpath(python))) throw new Error('Invalid analyst path');
+      const inputFiles = [python, this.bridge, path.join(root, 'peoplecounter', 'worker.py'), path.join(root, 'models', 'manifest.json')];
+      if (!(await Promise.all(inputFiles.map(file => stat(file)))).every(file => file.isFile())) throw new Error('Missing analyst resources');
+      if (cancelled()) return this.read();
+      let video = '';
+      let camera: string | undefined;
+      if (mode === 'camera') {
+        failure = 'cameraConfig';
+        camera = await readCameraSource(this.cameraConfigPath!);
+      } else {
+        failure = 'file';
+        const selection = await dialog.showOpenDialog(owner, { properties: ['openFile'], filters: [{ name: '录像文件', extensions: videoExtensions }] });
+        if (selection.canceled || cancelled()) return this.read();
+        const file = selection.filePaths[0];
+        if (!file || !isLocalAbsolute(file)) throw new Error('Invalid replay file');
+        video = await realpath(file);
+        const input = await stat(video);
+        if (!isLocalAbsolute(video) || !input.isFile() || input.size === 0 || !videoExtensions.includes(path.extname(video).slice(1).toLowerCase())) {
+          throw new Error('Invalid replay file');
+        }
+      }
+      if (cancelled()) return this.read();
+      failure = 'analysis';
+      directory = await mkdtemp(path.join(tmpdir(), 'zhongnan-analysis-'));
+      if (camera && this.directionFolder) await stageDirection(this.directionFolder, directory, camera);
+      if (!cancelled()) {
+        if (mode === 'replay') this.returnToCamera = previous;
+        this.launch(python, root, video, directory, mode, camera);
+        directory = undefined;
+      }
+    } catch {
+      if (!cancelled()) {
+        if (mode === 'replay') this.returnToCamera = previous;
+        this.update({ mode, phase: 'error', error: failure });
+      }
+    } finally {
+      if (directory) {
+        try { await this.remove(directory); }
+        catch { this.update({ mode, phase: 'error', error: 'cleanup' }); }
+      }
+      if (request.cancelled && this.view.phase === 'stopping') this.update({ mode, phase: 'stopped' });
+      this.preflight = undefined;
+    }
+    return this.read();
+  }
+
+  stop() {
+    if (this.job) this.job.stop();
+    else if (this.preflight && !this.preflight.cancelled) {
+      this.preflight.cancelled = true;
+      if (this.preflight.mode === 'camera') this.update({ mode: 'camera', phase: 'stopping' });
+    }
+    return this.read();
+  }
+
+  reset() {
+    if (!this.job && !this.preflight && !this.closing && this.view.mode === 'replay') {
+      this.update(this.returnToCamera ?? { phase: 'idle' });
+      this.returnToCamera = undefined;
+    }
+    return this.read();
+  }
+
+  shutdown() { this.closing = true; this.stop(); return this.job?.done; }
+
+  private remove(directory: string) {
+    return rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+
+  private launch(python: string, root: string, video: string, directory: string, mode: Mode, camera?: string) {
+    const child = spawn(python, ['-I', '-B', '-u', this.bridge, root, video, directory], {
+      cwd: directory, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], shell: false,
+    });
+    let failure: VideoError | undefined;
+    let terminating = false;
+    let forceStop: NodeJS.Timeout | undefined;
+    let pending = '';
+    let timer: NodeJS.Timeout;
+    const withoutLiveFrame = (): JobView => mode === 'camera' ? { ...this.view, preview: undefined } : this.view;
+    const stop = (error?: VideoError) => {
+      if (terminating) return;
+      terminating = true;
+      failure = error;
+      this.update({ ...withoutLiveFrame(), phase: 'stopping' });
+      clearTimeout(timer);
+      child.stdin.end();
+      forceStop = setTimeout(() => child.kill('SIGKILL'), stopGrace);
+    };
+    const reconnecting = () => {
+      if (terminating || this.view.phase === 'reconnecting') return;
+      this.update({ ...withoutLiveFrame(), phase: 'reconnecting' });
+      clearTimeout(timer);
+      timer = setTimeout(() => stop('timeout'), reconnectTimeout);
+    };
+    const done = new Promise<void>(resolve => {
+      child.once('close', async (code) => {
+        clearTimeout(timer);
+        clearTimeout(forceStop);
+        if (mode === 'camera' && this.view.preview) this.update({ ...withoutLiveFrame(), phase: 'stopping' });
+        try { await this.remove(directory); }
+        catch { failure = 'cleanup'; }
+        this.job = undefined;
+        const last = withoutLiveFrame();
+        if (failure) this.update({ ...last, phase: 'error', error: failure });
+        else if (terminating) this.update({ ...last, phase: 'stopped' });
+        else if (mode === 'replay' && code === 0 && last.preview) this.update({ ...last, phase: 'complete' });
+        else this.update({ ...last, phase: 'error', error: 'analysis' });
+        resolve();
+      });
+    });
+    this.job = { stop, done };
+    if (mode === 'camera') this.cameraSnapshot = undefined;
+    this.update({ phase: 'starting', mode });
+    timer = setTimeout(() => stop('timeout'), startTimeout);
+    child.on('error', () => { if (!terminating) failure = 'analysis'; });
+    child.stdin.on('error', () => { /* The process can close before a message reaches it. */ });
+    // An RTSP URL can contain credentials; it must not appear in process arguments or IPC.
+    if (camera) child.stdin.write(`${camera}\n`, 'utf8');
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (terminating) return;
+      pending += chunk;
+      try {
+        let newline;
+        while ((newline = pending.indexOf('\n')) !== -1) {
+          const line = pending.slice(0, newline).replace(/\r$/, '');
+          pending = pending.slice(newline + 1);
+          if (mode === 'camera' && line === disconnectedSignal) { reconnecting(); continue; }
+          const { snapshot, preview } = parseReplayFrame(line, mode);
+          if (mode === 'camera') this.cameraSnapshot = snapshot;
+          this.update({ mode, phase: 'running', preview, snapshot: mode === 'replay' ? snapshot : undefined });
+          clearTimeout(timer);
+          timer = mode === 'camera' ? setTimeout(reconnecting, liveFrameTimeout) : setTimeout(() => stop('timeout'), replayFrameTimeout);
+        }
+        if (pending.length > maxReplayLine) stop('analysis');
+      } catch { stop('analysis'); }
+    });
+  }
+}

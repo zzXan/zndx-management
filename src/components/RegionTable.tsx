@@ -1,0 +1,2 @@
+import { useDashboardSnapshot } from '../state/use-dashboard-feed';
+export function RegionTable() { const dashboardSnapshot = useDashboardSnapshot(); return <table className="region-table"><thead><tr><th>区域</th><th>当前人数</th><th>占比</th><th>趋势</th></tr></thead><tbody>{dashboardSnapshot.regions.map(row=><tr key={row.name}><td>{row.name}</td><td>{row.count}</td><td>{row.share}</td><td><svg viewBox="0 0 100 20" aria-label="演示趋势"><path d="M0 15L12 14 24 18 36 8 48 11 60 5 72 8 84 2 100 4" fill="none" stroke={row.color} strokeWidth="2"/></svg></td></tr>)}</tbody></table>; }

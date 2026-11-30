@@ -1,0 +1,20 @@
+/* 第四阶段第一轮：不覆盖用户确认的指标卡几何。 */
+:root {
+  --color-panel-border: #205183;
+
+  --shadow-panel: inset 0 0 24px #0d295b40, 0 0 12px #0877db1c;
+  --clock-gap: 18px;
+  --clock-line-height: 20px;
+  --status-color: #7ba8c8;
+}
+.system-meta { top: 17px; gap: var(--clock-gap); }
+.theme-symbols { display: flex; gap: var(--space-md); padding-right: var(--clock-gap); border-right: var(--border-width) solid var(--color-header-border); }
+.clock-block { display: flex; flex-direction: column; align-items: flex-end; line-height: var(--clock-line-height); }
+.clock-block time { color: var(--color-text); white-space: nowrap; }
+.demo-status { color: var(--status-color); font-size: var(--font-caption); }
+.header-feed { display: flex; align-items: center; gap: var(--space-xs); white-space: nowrap; }
+.refresh-dashboard { display: grid; place-items: center; width: var(--clock-line-height); height: var(--clock-line-height); padding: 0; border: 0; background: transparent; color: var(--status-color); cursor: pointer; }
+.refresh-dashboard svg { width: var(--font-caption); height: var(--font-caption); }
+.refresh-dashboard:hover:not([aria-disabled='true']), .refresh-dashboard:focus-visible { color: var(--color-cyan); }
+.refresh-dashboard:focus-visible { outline: var(--border-width) solid currentColor; }
+.refresh-dashboard[aria-disabled='true'] { opacity: .55; cursor: default; }

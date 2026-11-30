@@ -1,0 +1,11 @@
+// 仅按参考可见轮廓绘制，不是建筑CAD或真实占用数据。
+export const heatmapDrawing = {
+  source: 'reference-demo',
+  outline: 'M30 30H145V16H190V30H302V65H317V93H302V154H315V182H298V211H200V226H144V211H32V183H18V154H32V96H18V67H30Z',
+  walls: 'M30 65H86V30 M250 30V67H302 M32 106H75 M32 156H87V211 M245 211V169H300 M302 111H259 M104 60H232 M104 60V174H232V60 M144 174V211 M192 174V211',
+  hotspots: [
+    {x:169,y:60,rx:67,ry:51}, {x:61,y:83,rx:47,ry:39},
+    {x:57,y:132,rx:45,ry:40}, {x:77,y:185,rx:46,ry:38},
+    {x:273,y:116,rx:55,ry:47}, {x:261,y:184,rx:37,ry:32},
+  ],
+};

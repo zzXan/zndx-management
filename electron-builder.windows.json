@@ -1,0 +1,16 @@
+{
+  "appId": "com.zhongnanbuilding.desktop",
+  "productName": "中南大楼智能综合系统",
+  "asar": true,
+  "npmRebuild": false,
+  "files": ["dist/**/*", "dist-electron/**/*", "package.json"],
+  "extraResources": [{ "from": "resources/peoplecounter/replay.py", "to": "peoplecounter/replay.py" }],
+  "win": {
+    "artifactName": "ZhongnanBuilding-${version}-win-${arch}-setup.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": false
+  }
+}

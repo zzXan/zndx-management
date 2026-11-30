@@ -1,0 +1,8 @@
+.rules-dialog { color: var(--color-text); background: var(--color-background); border: var(--border-width) solid var(--color-panel-border); border-radius: var(--radius-panel); width: 480px; padding: var(--space-xl); font: var(--font-caption) var(--font-ui); }
+.rules-dialog::backdrop { background: #0009; }
+.rules-dialog label { display: flex; gap: var(--space-md); align-items: center; margin: var(--space-panel) 0; }
+.rules-dialog input[type=number] { background: var(--color-background); color: var(--color-text); border: 1px solid var(--color-panel-border); padding: var(--space-sm); }
+.rules-dialog .rule-actions { display: flex; gap: var(--space-sm); }
+.rules-dialog .rule-actions button { min-height: 39px; padding: var(--space-sm) var(--space-md); font: inherit; color: var(--color-text); background: var(--gradient-panel); border: var(--border-width) solid var(--color-panel-border); border-radius: var(--space-sm); cursor: pointer; }
+.rules-dialog button:focus-visible { outline: 2px solid var(--color-cyan); outline-offset: 2px; }
+.rules-dialog p { line-height: var(--line-panel); }

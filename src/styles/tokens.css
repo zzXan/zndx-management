@@ -1,0 +1,67 @@
+/* 字体随应用离线分发，避免目标机或容器缺少中文回退字体。 */
+@font-face {
+  font-family: 'Zhongnan CJK';
+  src: url('/fonts/zhongnan-cjk.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: block;
+}
+/* 第二阶段：唯一参考图的固定画布视觉变量。非成品像素级校准。 */
+:root {
+  --canvas-width: 1648px;
+  --canvas-height: 928px;
+  --color-background: #06152f;
+  --color-text: #e6f0ff;
+  --color-muted: #829abf;
+  --color-accent: #278bff;
+  --font-ui: 'Microsoft YaHei', '微软雅黑', 'Noto Sans SC', sans-serif;
+  --font-metric: 40px;
+  --font-title: 26px;
+  --font-caption: 13px;
+  --font-nav: 16px;
+  --font-panel: 18px;
+  --weight-title: 600;
+  --weight-panel: 500;
+  --line-title: 32px;
+  --line-panel: 24px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-panel: 16px;
+  --space-xl: 24px;
+  --radius-panel: 12px;
+  --border-width: 1px;
+  --nav-indicator-width: 3px;
+  --color-canvas-glow: #091b3e;
+  --color-panel-border: #164272;
+
+  --color-header-border: #12345b;
+  --color-sidebar-border: #11294c;
+  --color-divider: #163052;
+  --color-nav: #a5b9d7;
+  --color-cyan: #24c6f1;
+  --color-border-green: #145458;
+  --color-border-purple: #353a78;
+  --color-border-orange: #685036;
+  --shadow-panel: inset 0 0 24px #0d295b40, 0 0 12px #0877db12;
+  --gradient-panel: linear-gradient(125deg, #0b2349d9, #071a38f2);
+  --gradient-header: linear-gradient(180deg, #06152f, #071a35);
+  --gradient-sidebar: linear-gradient(90deg, #091b3e, #071932);
+  --gradient-selection: linear-gradient(90deg, #1055a56e, #113c6130);
+  --header-height: 78px;
+  --brand-top: 14px;
+  --brand-left: 25px;
+  --brand-gap: 22px;
+  --brand-icon-width: 72px;
+  --brand-icon-height: 50px;
+  --nav-left: 490px;
+  --nav-item-width: 135px;
+  --meta-top: 28px;
+  --sidebar-top: 108px;
+  --sidebar-width: 148px;
+  --sidebar-height: 539px;
+  --sidebar-item-height: 62px;
+  --icon-size: 20px;
+
+  --panel-content-offset: 66px;
+}
