@@ -3,13 +3,5 @@ dist/
 dist-electron/
 release/
 test-results/
-test-results-*/
 playwright-report/
 artifacts/
-.ai-memory/
-.env
-.env.*
-camera.url
-*.sqlite3*
-.venv/
-__pycache__/

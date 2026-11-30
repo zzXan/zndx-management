@@ -42,19 +42,19 @@ node scripts/compare.mjs "/workspace/中南大楼参考前端.PNG" artifacts/sta
 - `docs/PLAN.md`：七阶段边界和出口。
 - `.ai-memory/handoff.md`：实际进度与未完成项。
 
-## Windows x64 免安装版
+## Windows 打包准备
 
-在 GitHub Actions 的 **Windows x64 ZIP** 工作流中下载 `ZhongnanBuilding-win-x64.zip`。完整解压后，双击 `ZhongnanBuilding.exe`。不要单独移动 EXE：同目录的 Electron 运行库和 `resources` 是必需文件。实时分析仍需单独配置 [PeopleCounter 与摄像头](docs/PEOPLECOUNTER-LIVE.md)。
+构建后运行 `node scripts/stage-windows.mjs`，会在 `release/` 下创建独立的应用暂存目录并打印路径。暂存目录只含应用运行文件，可供后续打包，不是安装包。
 
-也可在 Windows x64 上使用 Node.js 22 和 PowerShell 7 自行构建：
+在 Windows x64、Node.js 22 LTS 或以上环境中，从项目目录执行：
 
 ```powershell
 npm ci
-npm run build
-pwsh -File scripts/package-windows-zip.ps1 -SmokeTest
+npm install --no-save --package-lock=false --ignore-scripts --fetch-retries=0 --maxsockets=1 electron-builder@26.18.0
+npm run package:windows
 ```
 
-产物位于 `release/zip/ZhongnanBuilding-win-x64/`。工作流在推送 `main` 时自动运行，也可手动触发；打包后会解压并启动 EXE 检查首页窗口，不生成安装包。
+构建入口使用已暂存的运行文件，目标为每用户安装的 x64 NSIS EXE，不发布到外部。预期输出为 `release/windows/ZhongnanBuilding-0.1.0-win-x64-setup.exe`。打包工具下载超时后未自动重试；尚无 EXE。Linux Electron 已从暂存目录真实启动并截图 `artifacts/windows-staging-linux.png`。生成安装包后须在 Windows 用普通账号验证安装、默认沙箱启动和卸载，才能交付。
 
 ## 本次验证边界
 当前构建与 29 项单测通过，Linux Electron 实测通过 6 项（1 项 RTSP 实时监控，5 项既有功能回归）。桌面测试确认 1648×928 内容尺寸、渲染器无 `require`、受限 IPC 和暂存目录可启动。浏览器可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定已有 Chromium。实时测试截图与差异图见 [实时监控文档](docs/PEOPLECOUNTER-LIVE.md)，不等于现场设备或像素级验收。
