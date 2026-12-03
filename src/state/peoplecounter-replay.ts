@@ -18,8 +18,8 @@ export function videoIsActive(phase: VideoAnalysisView['phase'] | undefined) {
   return phase === 'starting' || phase === 'running' || phase === 'reconnecting' || phase === 'stopping';
 }
 
-function acceptVideo({ snapshot: replaySnapshot, cameraSnapshot, ...view }: VideoAnalysisView) {
-  const snapshot = view.mode === 'replay' ? replaySnapshot : cameraSnapshot;
+export function acceptVideo({ snapshot: replaySnapshot, cameraSnapshot, ...view }: VideoAnalysisView) {
+  const snapshot = (view.mode === 'replay' ? replaySnapshot : undefined) ?? cameraSnapshot;
   useVideoStore.setState(previous => {
     if (previous.view && view.revision < previous.view.revision) return previous;
     if (previous.view?.revision === view.revision) return previous.disconnected ? { disconnected: false } : previous;

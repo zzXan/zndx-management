@@ -8,7 +8,7 @@ import { stageWindowsApp } from '../scripts/stage-windows.mjs';
 test('Windows 暂存只复制运行所需文件，不携带测试和开发依赖', async () => {
   const root = await mkdtemp(join(tmpdir(), 'zhongnan-stage-'));
   try {
-    const replayFiles = ['dist-electron/peoplecounter-replay.js', 'dist-electron/peoplecounter-frame.mjs', 'dist-electron/direction-settings.mjs', 'resources/peoplecounter/replay.py'];
+    const replayFiles = ['dist-electron/peoplecounter-replay.js', 'dist-electron/peoplecounter-frame.mjs', 'dist-electron/direction-settings.mjs', 'dist-electron/camera-settings.mjs', 'dist-electron/camera-vault.js', 'resources/peoplecounter/replay.py'];
     const omitted = ['tests/electron.spec.ts', 'node_modules/test/index.js', 'dist-electron/test-dashboard-source.js',
       'resources/peoplecounter/live.sqlite3', 'resources/peoplecounter/private.avi', 'resources/peoplecounter/.venv/pyvenv.cfg'];
     for (const file of ['dist/index.html', 'dist/assets/ui.js', 'dist-electron/main.js', 'dist-electron/preload.cjs', 'dist-electron/window-policy.mjs', 'dist-electron/demo-dashboard.mjs', 'dist-electron/peoplecounter-import.mjs', ...replayFiles, ...omitted]) {

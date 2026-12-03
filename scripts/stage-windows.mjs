@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const mainFiles = ['main.js', 'preload.cjs', 'window-policy.mjs', 'demo-dashboard.mjs', 'peoplecounter-import.mjs',
-  'peoplecounter-replay.js', 'peoplecounter-frame.mjs', 'direction-settings.mjs'];
+  'peoplecounter-replay.js', 'peoplecounter-frame.mjs', 'direction-settings.mjs', 'camera-settings.mjs', 'camera-vault.js'];
 const replayBridge = join('resources', 'peoplecounter', 'replay.py');
 
 export async function stageWindowsApp(root = fileURLToPath(new URL('../', import.meta.url))) {

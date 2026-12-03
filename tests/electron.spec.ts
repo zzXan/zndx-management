@@ -47,7 +47,7 @@ test('PeopleCounter 实时：主页自动出画面，断流后清屏并恢复', 
           await expect.poll(() => image.getAttribute('src'), { timeout: 10000 }).not.toBe(first);
           await expect(total).toHaveText('2', { timeout: 35000 });
           await expect(monitor.getByText('实时分析中', { exact: true })).toBeVisible();
-          await expect(monitor.getByRole('button', { name: '录像分析', exact: true })).toBeDisabled();
+          await expect(monitor.getByRole('button', { name: '选择录像', exact: true })).toBeDisabled();
           await expect(page.getByTestId('panel-online').locator('strong')).toHaveText('—');
           await expect(page.getByTestId('panel-entries').locator('strong')).toHaveText('—');
           expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())).toEqual([1648, 928]);
@@ -71,7 +71,7 @@ test('PeopleCounter 实时：主页自动出画面，断流后清屏并恢复', 
           await monitor.getByRole('button', { name: '停止监控', exact: true }).click();
           await expect(monitor.getByText('监控已停止', { exact: true })).toBeVisible({ timeout: 15000 });
           await expect(image).toHaveCount(0);
-          await expect(monitor.getByRole('button', { name: '录像分析', exact: true })).toBeEnabled();
+          await expect(monitor.getByRole('button', { name: '选择录像', exact: true })).toBeEnabled();
         });
       } finally { await app.close(); }
     } finally { await stream.close(); }
@@ -114,6 +114,87 @@ test('方向计数入口通过真实 IPC 保存、读取并清除配置', async 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('监控卡片底部操作、连接设置和录像选择', async ({}, info) => {
+  const profile = await mkdtemp(path.join(tmpdir(), 'zhongnan-camera-ui-'));
+  try {
+    const app = await electron.launch({ args: [`--user-data-dir=${profile}`, ...appArgs()],
+      env: { ...process.env, ELECTRON_TEST: '0', ZHONGNAN_PEOPLECOUNTER_ROOT: '', ZHONGNAN_PEOPLECOUNTER_RTSP_FILE: '', ZHONGNAN_PEOPLECOUNTER_CSV: '' } });
+    try {
+      const page = await app.firstWindow();
+      const monitor = page.getByTestId('panel-monitor');
+      const toolbar = monitor.getByRole('group', { name: '实时画面操作' });
+      const badge = monitor.getByRole('status', { name: '监控连接状态' });
+      const entry = toolbar.getByRole('button', { name: '监控设置' });
+      const pick = toolbar.getByRole('button', { name: '选择录像' });
+      await expect(badge).toHaveText('未配置');
+      await expect(toolbar.getByRole('button', { name: '方向计数' })).toBeVisible();
+      await expect(monitor.locator('.panel-heading button')).toHaveCount(0);
+      const cardBox = (await monitor.boundingBox())!;
+      const barBox = (await toolbar.boundingBox())!;
+      expect(cardBox.x + cardBox.width - barBox.x - barBox.width).toBeLessThan(35);
+      expect(cardBox.y + cardBox.height - barBox.y - barBox.height).toBeLessThan(30);
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      await page.screenshot({ path: info.outputPath('monitor-home.png'), animations: 'disabled' });
+      await entry.click();
+      const settings = page.getByRole('dialog', { name: '监控连接设置' });
+      await expect(settings.getByLabel('监控地址')).toBeEnabled();
+      await page.screenshot({ path: info.outputPath('camera-settings.png'), animations: 'disabled' });
+      await settings.getByLabel('监控地址').fill('http://localhost/live');
+      await settings.getByRole('button', { name: '保存设置' }).click();
+      await expect(settings.getByRole('alert')).toContainText('保存失败');
+      await settings.getByLabel('监控地址').fill('rtsp://127.0.0.1:65534/test');
+      await settings.getByLabel('账号').fill('fixture-user');
+      await settings.getByLabel('密码').fill('fixture-password');
+      await settings.getByRole('button', { name: '保存设置' }).click();
+      await expect(settings.getByRole('status')).toContainText('点击「连接监控」生效');
+      await expect(settings.getByLabel('密码')).toHaveValue('');
+      await settings.getByRole('button', { name: '关闭' }).click();
+      await expect(badge).toHaveText('已断开');
+      await expect(page.getByTestId('panel-total').locator('strong')).toHaveText('—');
+      const meta = await page.evaluate(() => window.buildingDesktop!.peopleCounter.readCameraSettings());
+      expect(meta).toEqual({address:'rtsp://127.0.0.1:65534/test',username:'fixture-user',hasPassword:true,legacy:false});
+      await toolbar.getByRole('button', { name: '连接监控' }).click();
+      await expect(badge).toHaveText('连接异常');
+      await expect(monitor.locator('.monitor-replay-controls').getByRole('status')).toHaveText('请检查分析环境');
+      await expect(monitor.locator('.monitor-replay-controls').getByRole('status')).toHaveAttribute('title', '请检查 PeopleCounter 环境与模型');
+      const buttons = await toolbar.getByRole('button').all();
+      expect(buttons).toHaveLength(4);
+      const boxes = await Promise.all(buttons.map(button => button.boundingBox()));
+      expect(boxes.every(box => box && box.y === boxes[0]?.y && box.x + box.width < cardBox.x + cardBox.width)).toBe(true);
+      const footer = monitor.locator('.monitor-replay-controls');
+      expect((await footer.boundingBox())!.height).toBeLessThanOrEqual(38);
+      const footerStatus = footer.getByRole('status');
+      const textFit = await footerStatus.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = node.getBoundingClientRect();
+        const lines = [...range.getClientRects()];
+        return { lineCount: lines.length, fitsWidth: lines.every(line => line.left >= box.left - 1 && line.right <= box.right + 1) };
+      });
+      expect(textFit.fitsWidth).toBe(true);
+      expect(textFit.lineCount).toBeGreaterThanOrEqual(1);
+      expect(textFit.lineCount).toBeLessThanOrEqual(2);
+      const statusBox = (await footerStatus.boundingBox())!;
+      expect(statusBox.x + statusBox.width).toBeLessThan(boxes[0]!.x);
+      expect(statusBox.y).toBeLessThan(boxes[0]!.y + boxes[0]!.height);
+      expect(statusBox.y + statusBox.height).toBeGreaterThan(boxes[0]!.y);
+      await page.screenshot({ path: info.outputPath('camera-connection-error.png'), animations: 'disabled' });
+      await app.evaluate(({ dialog }) => {
+        const target = globalThis as typeof globalThis & { fixtureExtensions?: string[] };
+        dialog.showOpenDialog = async (_window, options?: Electron.OpenDialogOptions) => {
+          target.fixtureExtensions = options?.filters?.[0]?.extensions;
+          return { canceled: true, filePaths: [] };
+        };
+      });
+      await pick.click();
+      await expect(pick).toBeEnabled();
+      const extensions = await app.evaluate(() => (globalThis as typeof globalThis & { fixtureExtensions?: string[] }).fixtureExtensions);
+      expect(extensions).toEqual(expect.arrayContaining(['mp4','avi','mkv','mov','wmv','flv','webm','m4v','mpg','mpeg','ts','m2ts','3gp']));
+      await expect(badge).toHaveText('连接异常');
+    } finally { await app.close(); }
+  } finally { await rm(profile, { recursive: true, force: true }); }
+});
+
 test('PeopleCounter 录像：原分析模块驱动预览与统计', async () => {
   const { PEOPLECOUNTER_REPLAY_ROOT: root, PEOPLECOUNTER_REPLAY_PYTHON: python, PEOPLECOUNTER_REPLAY_SAMPLE: sample } = process.env;
   test.skip(!root || !python || !sample, '需要 PeopleCounter 运行环境与公开样例录像');
@@ -129,7 +210,7 @@ test('PeopleCounter 录像：原分析模块驱动预览与统计', async () => 
     await app.evaluate(({ dialog }) => {
       dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
     });
-    const choose = monitor.getByRole('button', { name: '录像分析', exact: true });
+    const choose = monitor.getByRole('button', { name: '选择录像', exact: true });
     await choose.click();
     await expect(choose).toBeEnabled();
     await expect(monitor.getByRole('img', { name: '录像分析预览' })).toHaveCount(0);
@@ -273,7 +354,7 @@ test('真实 Electron 窗口、规则交互、隔离和下载', async ({}, testI
     expect(await page.evaluate(() => typeof (window as unknown as { require?: unknown }).require)).toBe('undefined');
     expect(await page.evaluate(() => window.buildingDesktop?.getAppInfo())).toMatchObject({ name: '中南大楼智能综合系统', stage: 1 });
     expect(await page.evaluate(() => Object.keys(window.buildingDesktop ?? {}).sort())).toEqual(['getAppInfo', 'peopleCounter', 'readDashboard']);
-    expect(await page.evaluate(() => Object.keys(window.buildingDesktop?.peopleCounter ?? {}).sort())).toEqual(['choose', 'read', 'readDirection', 'reset', 'saveDirection', 'startCamera', 'stop']);
+    expect(await page.evaluate(() => Object.keys(window.buildingDesktop?.peopleCounter ?? {}).sort())).toEqual(['choose', 'read', 'readCameraSettings', 'readDirection', 'reset', 'saveCameraSettings', 'saveDirection', 'startCamera', 'stop']);
     expect(await page.evaluate(() => window.buildingDesktop?.readDashboard())).toMatchObject({ source: 'demo', regions: [{ name: '大堂', count: 892 }, {}, {}, {}] });
     await expect.poll(() => page.evaluate(async () => {
       const faces = await document.fonts.load('26px "Noto Sans SC"', '中南大楼智能综合系统');

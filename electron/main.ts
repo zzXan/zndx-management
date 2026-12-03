@@ -6,17 +6,20 @@ import { buildPeopleCounterSnapshot, parsePeopleCounterCsv } from './peoplecount
 import { demoDashboard } from './demo-dashboard.mjs';
 import { createWindowOptions, isTrustedSender } from './window-policy.mjs';
 import { PeopleCounterVideo } from './peoplecounter-replay.js';
+import { CameraVault } from './camera-vault.js';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const pageUrl = pathToFileURL(path.join(directory, '../dist/index.html')).href;
 const testPort = !app.isPackaged && process.env.ELECTRON_TEST === '1'
   ? process.env.ZHONGNAN_TEST_PORT : undefined;
+const vault = new CameraVault(path.join(app.getPath('userData'), 'camera-settings.enc'));
 const video = new PeopleCounterVideo(
   path.join(app.isPackaged ? process.resourcesPath : path.join(directory, '../resources'), 'peoplecounter', 'replay.py'),
   process.env.ZHONGNAN_PEOPLECOUNTER_ROOT,
   process.env.ZHONGNAN_PEOPLECOUNTER_PYTHON,
   process.env.ZHONGNAN_PEOPLECOUNTER_RTSP_FILE,
   path.join(app.getPath('userData'), 'direction-settings'),
+  vault,
 );
 let window: BrowserWindow | null = null;
 
@@ -82,6 +85,16 @@ const videoHandlers = {
   startCamera: (owner: BrowserWindow) => video.startCamera(owner),
   stop: () => video.stop(), reset: () => video.reset(),
 };
+ipcMain.handle('peoplecounter:camera:read', (event, ...args: unknown[]) => {
+  assertTrustedSender(event);
+  if (args.length) throw new Error('Unexpected camera arguments');
+  return video.cameraSettings();
+});
+ipcMain.handle('peoplecounter:camera:save', (event, ...args: unknown[]) => {
+  assertTrustedSender(event);
+  if (args.length !== 1) throw new Error('Unexpected camera arguments');
+  return video.saveCameraSettings(args[0]);
+});
 ipcMain.handle('peoplecounter:direction:read', (event, ...args: unknown[]) => {
   assertTrustedSender(event);
   if (args.length) throw new Error('Unexpected direction arguments');
@@ -106,6 +119,6 @@ app.on('before-quit', event => {
     void pending.then(() => app.quit());
   }
 });
-void app.whenReady().then(createWindow);
+void app.whenReady().then(async () => { await vault.load(); createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

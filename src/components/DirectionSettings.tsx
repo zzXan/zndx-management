@@ -64,7 +64,7 @@ export function DirectionSettings() {
   })();
 
   return <>
-    <button type="button" className="panel-more panel-link direction-entry" aria-haspopup="dialog" onClick={() => void open()}>
+    <button type="button" aria-haspopup="dialog" onClick={() => void open()}>
       <MoveUpRight aria-hidden="true"/>方向计数
     </button>
     <dialog ref={dialog} className="direction-dialog" aria-labelledby={`${marker}-title`}

@@ -3,6 +3,9 @@ import { mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { dialog, type BrowserWindow } from 'electron';
+import { cameraSource, validateCameraSettings, videoExtensions, type CameraSettings, type CameraSettingsView } from './camera-settings.mjs';
+import type { CameraVault } from './camera-vault.js';
+import { buildPeopleCounterSnapshot } from './peoplecounter-import.mjs';
 import { maxReplayLine, parseReplayFrame } from './peoplecounter-frame.mjs';
 
 import { readDirection, saveDirection, stageDirection } from './direction-settings.mjs';
@@ -15,7 +18,7 @@ type JobView = { phase: Phase; mode?: Mode; error?: VideoError; preview?: string
 export type VideoAnalysisView = JobView & {
   revision: number; cameraConfigured: boolean; replayAvailable: boolean; cameraSnapshot?: Snapshot;
 };
-const videoExtensions = ['mp4', 'avi', 'mkv', 'mov'];
+
 const startTimeout = 55_000;
 const replayFrameTimeout = 30_000;
 const liveFrameTimeout = 10_000;
@@ -62,13 +65,52 @@ export class PeopleCounterVideo {
   private job?: { stop: () => void; done: Promise<void> };
 
   constructor(private readonly bridge: string, private readonly root?: string, private readonly executable?: string,
-    private readonly cameraConfigPath?: string, private readonly directionFolder?: string) {}
+    private readonly cameraConfigPath?: string, private readonly directionFolder?: string,
+    private readonly vault?: CameraVault) {}
 
-  get cameraConfigured() { return Boolean(this.cameraConfigPath); }
-  async directionSettings(value?: { line: unknown }) {
-    if (!this.cameraConfigPath || !this.directionFolder) throw new Error('Camera not configured');
+  private cameraOverride?: CameraSettings;
+  private savingCamera = false;
+
+  get cameraConfigured() { return Boolean(this.cameraOverride || this.vault?.configured || this.cameraConfigPath); }
+
+  cameraSettings(): CameraSettingsView {
+    const settings = this.cameraOverride ?? this.vault?.settings;
+    return { address: settings?.address ?? '', username: settings?.username ?? '', hasPassword: Boolean(settings?.password), legacy: !settings && Boolean(this.cameraConfigPath) };
+  }
+
+  async saveCameraSettings(value: unknown) {
+    if (this.preflight || this.job || this.savingCamera || this.closing || this.view.mode === 'replay') throw new Error('Camera settings are busy');
+    this.savingCamera = true;
     try {
-      const source = await readCameraSource(this.cameraConfigPath);
+      const settings = validateCameraSettings(value);
+      const old = this.cameraOverride ?? this.vault?.settings;
+      if (!settings.password && old?.address === settings.address && old.username === settings.username) settings.password = old.password;
+      const persistent = await this.vault?.save(settings) ?? false;
+      this.cameraOverride = settings;
+      this.cameraSnapshot = this.emptyCameraSnapshot();
+      this.update({ mode: 'camera', phase: 'idle' });
+      return { persistent, view: this.read() };
+    } catch { throw new Error('Cannot save camera settings'); }
+    finally { this.savingCamera = false; }
+  }
+
+  private emptyCameraSnapshot() {
+    const now = new Date();
+    const date = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    return buildPeopleCounterSnapshot(date, null, Array(24).fill(null), 'camera');
+  }
+
+  private async cameraSource() {
+    const settings = this.cameraOverride ?? this.vault?.settings;
+    if (settings) return cameraSource(settings);
+    if (this.vault?.configured || !this.cameraConfigPath) throw new Error('Invalid camera configuration');
+    return readCameraSource(this.cameraConfigPath);
+  }
+
+  async directionSettings(value?: { line: unknown }) {
+    if (!this.cameraConfigured || !this.directionFolder) throw new Error('Camera not configured');
+    try {
+      const source = await this.cameraSource();
       if (value) await saveDirection(this.directionFolder, source, value.line);
       else return await readDirection(this.directionFolder, source);
     } catch { throw new Error('Direction settings unavailable'); }
@@ -83,8 +125,8 @@ export class PeopleCounterVideo {
   startCamera(owner: BrowserWindow) { return this.start(owner, 'camera'); }
 
   private async start(owner: BrowserWindow, mode: Mode) {
-    if (this.closing || this.preflight || this.job || owner.isDestroyed() || this.view.mode === 'replay' ||
-        (mode === 'camera' ? !this.cameraConfigPath : !this.root)) return this.read();
+    if (this.closing || this.preflight || this.job || this.savingCamera || owner.isDestroyed() || this.view.mode === 'replay' ||
+        (mode === 'camera' && !this.cameraConfigured)) return this.read();
     const request = this.preflight = { mode, cancelled: false };
     const cancelled = () => this.closing || request.cancelled || owner.isDestroyed();
     const previous = this.view;
@@ -92,18 +134,11 @@ export class PeopleCounterVideo {
     let directory: string | undefined;
     let failure: VideoError = 'environment';
     try {
-      if (!this.root || !isLocalAbsolute(this.root)) throw new Error('Invalid analyst root');
-      const root = await realpath(this.root);
-      const python = this.executable || path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
-      if (!isLocalAbsolute(root) || !isLocalAbsolute(python) || !isLocalAbsolute(await realpath(python))) throw new Error('Invalid analyst path');
-      const inputFiles = [python, this.bridge, path.join(root, 'peoplecounter', 'worker.py'), path.join(root, 'models', 'manifest.json')];
-      if (!(await Promise.all(inputFiles.map(file => stat(file)))).every(file => file.isFile())) throw new Error('Missing analyst resources');
-      if (cancelled()) return this.read();
       let video = '';
       let camera: string | undefined;
       if (mode === 'camera') {
         failure = 'cameraConfig';
-        camera = await readCameraSource(this.cameraConfigPath!);
+        camera = await this.cameraSource();
       } else {
         failure = 'file';
         const selection = await dialog.showOpenDialog(owner, { properties: ['openFile'], filters: [{ name: '录像文件', extensions: videoExtensions }] });
@@ -116,6 +151,14 @@ export class PeopleCounterVideo {
           throw new Error('Invalid replay file');
         }
       }
+      if (cancelled()) return this.read();
+      failure = 'environment';
+      if (!this.root || !isLocalAbsolute(this.root)) throw new Error('Invalid analyst root');
+      const root = await realpath(this.root);
+      const python = this.executable || path.join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+      if (!isLocalAbsolute(root) || !isLocalAbsolute(python) || !isLocalAbsolute(await realpath(python))) throw new Error('Invalid analyst path');
+      const inputFiles = [python, this.bridge, path.join(root, 'peoplecounter', 'worker.py'), path.join(root, 'models', 'manifest.json')];
+      if (!(await Promise.all(inputFiles.map(file => stat(file)))).every(file => file.isFile())) throw new Error('Missing analyst resources');
       if (cancelled()) return this.read();
       failure = 'analysis';
       directory = await mkdtemp(path.join(tmpdir(), 'zhongnan-analysis-'));
@@ -206,7 +249,7 @@ export class PeopleCounterVideo {
       });
     });
     this.job = { stop, done };
-    if (mode === 'camera') this.cameraSnapshot = undefined;
+    if (mode === 'camera') this.cameraSnapshot = this.emptyCameraSnapshot();
     this.update({ phase: 'starting', mode });
     timer = setTimeout(() => stop('timeout'), startTimeout);
     child.on('error', () => { if (!terminating) failure = 'analysis'; });
