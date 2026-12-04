@@ -3,9 +3,9 @@ import { create } from 'zustand';
 import type { VideoAnalysisView } from '../../electron/peoplecounter-replay.js';
 import { validateDashboard, type DashboardSnapshot } from '../services/dashboard-gateway.mjs';
 
-type Command = 'startCamera' | 'choose' | 'stop' | 'reset';
+type Command = 'startCamera' | 'choose' | 'stop' | 'reset' | 'restartReplay';
 type VideoState = {
-  view: Omit<VideoAnalysisView, 'snapshot' | 'cameraSnapshot'> | null;
+  view: Omit<VideoAnalysisView, 'cameraSnapshot'> | null;
   snapshot: DashboardSnapshot | null;
   pending: boolean;
   disconnected: boolean;
@@ -18,8 +18,7 @@ export function videoIsActive(phase: VideoAnalysisView['phase'] | undefined) {
   return phase === 'starting' || phase === 'running' || phase === 'reconnecting' || phase === 'stopping';
 }
 
-export function acceptVideo({ snapshot: replaySnapshot, cameraSnapshot, ...view }: VideoAnalysisView) {
-  const snapshot = (view.mode === 'replay' ? replaySnapshot : undefined) ?? cameraSnapshot;
+export function acceptVideo({ cameraSnapshot: snapshot, ...view }: VideoAnalysisView) {
   useVideoStore.setState(previous => {
     if (previous.view && view.revision < previous.view.revision) return previous;
     if (previous.view?.revision === view.revision) return previous.disconnected ? { disconnected: false } : previous;
@@ -54,11 +53,11 @@ export function useVideoConnection() {
   }, [active]);
 }
 
-export async function controlVideo(command: Command) {
+export async function controlVideo(command: Command | [paused: boolean, rate: number]) {
   const bridge = window.buildingDesktop?.peopleCounter;
   if (!bridge || useVideoStore.getState().pending) return;
   useVideoStore.setState({ pending: true });
-  try { acceptVideo(await bridge[command]()); }
+  try { acceptVideo(await (Array.isArray(command) ? bridge.playback(...command) : bridge[command]())); }
   catch { useVideoStore.setState({ disconnected: true }); }
   finally { useVideoStore.setState({ pending: false }); }
 }

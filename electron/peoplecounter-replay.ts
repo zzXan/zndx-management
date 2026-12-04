@@ -8,13 +8,13 @@ import type { CameraVault } from './camera-vault.js';
 import { buildPeopleCounterSnapshot } from './peoplecounter-import.mjs';
 import { maxReplayLine, parseReplayFrame } from './peoplecounter-frame.mjs';
 
-import { readDirection, saveDirection, stageDirection } from './direction-settings.mjs';
+import { readCountSettings, saveCountSettings, stageDirection } from './direction-settings.mjs';
 
 type Snapshot = ReturnType<typeof parseReplayFrame>['snapshot'];
 type Mode = 'camera' | 'replay';
 type Phase = 'idle' | 'starting' | 'running' | 'reconnecting' | 'stopping' | 'complete' | 'stopped' | 'error';
 type VideoError = 'environment' | 'cameraConfig' | 'file' | 'analysis' | 'timeout' | 'cleanup';
-type JobView = { phase: Phase; mode?: Mode; error?: VideoError; preview?: string; snapshot?: Snapshot };
+type JobView = { phase: Phase; mode?: Mode; error?: VideoError; preview?: string; snapshot?: Snapshot; replayName?: string; position?: number; crossings?: number; paused?: boolean; rate?: number };
 export type VideoAnalysisView = JobView & {
   revision: number; cameraConfigured: boolean; replayAvailable: boolean; cameraSnapshot?: Snapshot;
 };
@@ -62,11 +62,13 @@ export class PeopleCounterVideo {
   private returnToCamera?: JobView;
   private preflight?: { mode: Mode; cancelled: boolean };
   private closing = false;
-  private job?: { stop: () => void; done: Promise<void> };
+  private job?: { stop: () => void; done: Promise<void>; configure: (paused: boolean, rate: number) => void };
+  private replayFile?: string;
+  private replayRate = 1;
 
   constructor(private readonly bridge: string, private readonly root?: string, private readonly executable?: string,
     private readonly cameraConfigPath?: string, private readonly directionFolder?: string,
-    private readonly vault?: CameraVault) {}
+    private readonly vault?: CameraVault, private readonly replayFolder?: string) {}
 
   private cameraOverride?: CameraSettings;
   private savingCamera = false;
@@ -107,14 +109,33 @@ export class PeopleCounterVideo {
     return readCameraSource(this.cameraConfigPath);
   }
 
-  async directionSettings(value?: { line: unknown }) {
+  async countSettings(update?: { settings: unknown }) {
     if (!this.cameraConfigured || !this.directionFolder) throw new Error('Camera not configured');
     try {
       const source = await this.cameraSource();
-      if (value) await saveDirection(this.directionFolder, source, value.line);
-      else return await readDirection(this.directionFolder, source);
-    } catch { throw new Error('Direction settings unavailable'); }
+      if (update) await saveCountSettings(this.directionFolder, source, update.settings);
+      else return await readCountSettings(this.directionFolder, source);
+    } catch { throw new Error('Count settings unavailable'); }
   }
+  async replaySettings(update?: { settings: unknown }) {
+    const file = this.replayFile;
+    if (!file || !this.replayFolder || this.view.mode !== 'replay') throw new Error('No selected recording');
+    if (update) return saveCountSettings(this.replayFolder, file, update.settings);
+    return readCountSettings(this.replayFolder, file);
+  }
+
+  playback(paused: unknown, rate: unknown) {
+    if (typeof paused !== 'boolean' || typeof rate !== 'number' || ![.5, 1, 1.5, 2].includes(rate) ||
+        this.view.mode !== 'replay' || this.view.phase !== 'running' || !this.job) throw new Error('Invalid playback request');
+    this.job.configure(paused, rate);
+    return this.read();
+  }
+
+  restartReplay(owner: BrowserWindow) {
+    if (!this.replayFile || this.view.mode !== 'replay') return this.read();
+    return this.start(owner, 'replay', this.replayFile);
+  }
+
   read(): VideoAnalysisView {
     return { ...this.view, revision: this.revision, cameraConfigured: this.cameraConfigured,
       replayAvailable: Boolean(this.root), cameraSnapshot: this.cameraSnapshot };
@@ -124,8 +145,8 @@ export class PeopleCounterVideo {
   choose(owner: BrowserWindow) { return this.start(owner, 'replay'); }
   startCamera(owner: BrowserWindow) { return this.start(owner, 'camera'); }
 
-  private async start(owner: BrowserWindow, mode: Mode) {
-    if (this.closing || this.preflight || this.job || this.savingCamera || owner.isDestroyed() || this.view.mode === 'replay' ||
+  private async start(owner: BrowserWindow, mode: Mode, selected?: string) {
+    if (this.closing || this.preflight || this.job || this.savingCamera || owner.isDestroyed() || (this.view.mode === 'replay' && mode !== 'replay') ||
         (mode === 'camera' && !this.cameraConfigured)) return this.read();
     const request = this.preflight = { mode, cancelled: false };
     const cancelled = () => this.closing || request.cancelled || owner.isDestroyed();
@@ -141,7 +162,7 @@ export class PeopleCounterVideo {
         camera = await this.cameraSource();
       } else {
         failure = 'file';
-        const selection = await dialog.showOpenDialog(owner, { properties: ['openFile'], filters: [{ name: '录像文件', extensions: videoExtensions }] });
+        const selection = selected ? { canceled: false, filePaths: [selected] } : await dialog.showOpenDialog(owner, { properties: ['openFile'], filters: [{ name: '录像文件', extensions: videoExtensions }] });
         if (selection.canceled || cancelled()) return this.read();
         const file = selection.filePaths[0];
         if (!file || !isLocalAbsolute(file)) throw new Error('Invalid replay file');
@@ -152,6 +173,12 @@ export class PeopleCounterVideo {
         }
       }
       if (cancelled()) return this.read();
+      if (mode === 'replay') {
+        if (previous.mode !== 'replay') this.returnToCamera = previous;
+        this.replayFile = video;
+        if (!selected) this.replayRate = 1;
+        this.update({ mode, phase: 'starting', replayName: path.basename(video) });
+      }
       failure = 'environment';
       if (!this.root || !isLocalAbsolute(this.root)) throw new Error('Invalid analyst root');
       const root = await realpath(this.root);
@@ -164,14 +191,15 @@ export class PeopleCounterVideo {
       directory = await mkdtemp(path.join(tmpdir(), 'zhongnan-analysis-'));
       if (camera && this.directionFolder) await stageDirection(this.directionFolder, directory, camera);
       if (!cancelled()) {
-        if (mode === 'replay') this.returnToCamera = previous;
+        if (video && this.replayFolder) await stageDirection(this.replayFolder, directory, video);
+        if (cancelled()) return this.read();
         this.launch(python, root, video, directory, mode, camera);
         directory = undefined;
       }
     } catch {
       if (!cancelled()) {
-        if (mode === 'replay') this.returnToCamera = previous;
-        this.update({ mode, phase: 'error', error: failure });
+        if (mode === 'replay' && previous.mode !== 'replay') this.returnToCamera = previous;
+        this.update({ mode, phase: 'error', error: failure, replayName: this.replayFile ? path.basename(this.replayFile) : undefined });
       }
     } finally {
       if (directory) {
@@ -193,10 +221,15 @@ export class PeopleCounterVideo {
     return this.read();
   }
 
-  reset() {
+  async reset() {
+    if (this.view.mode === 'replay' && this.job) {
+      this.job.stop();
+      await this.job.done;
+    }
     if (!this.job && !this.preflight && !this.closing && this.view.mode === 'replay') {
       this.update(this.returnToCamera ?? { phase: 'idle' });
       this.returnToCamera = undefined;
+      this.replayFile = undefined;
     }
     return this.read();
   }
@@ -248,14 +281,17 @@ export class PeopleCounterVideo {
         resolve();
       });
     });
-    this.job = { stop, done };
+    this.job = { stop, done, configure: (paused, rate) => {
+      if (!terminating && mode === 'replay') child.stdin.write(JSON.stringify({ paused, rate }) + '\n');
+    } };
     if (mode === 'camera') this.cameraSnapshot = this.emptyCameraSnapshot();
-    this.update({ phase: 'starting', mode });
+    this.update({ phase: 'starting', mode, ...(mode === 'replay' ? { replayName: path.basename(video), paused: false, rate: this.replayRate } : {}) });
     timer = setTimeout(() => stop('timeout'), startTimeout);
     child.on('error', () => { if (!terminating) failure = 'analysis'; });
     child.stdin.on('error', () => { /* The process can close before a message reaches it. */ });
     // An RTSP URL can contain credentials; it must not appear in process arguments or IPC.
     if (camera) child.stdin.write(`${camera}\n`, 'utf8');
+    else this.job.configure(false, this.replayRate);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       if (terminating) return;
@@ -266,9 +302,18 @@ export class PeopleCounterVideo {
           const line = pending.slice(0, newline).replace(/\r$/, '');
           pending = pending.slice(newline + 1);
           if (mode === 'camera' && line === disconnectedSignal) { reconnecting(); continue; }
-          const { snapshot, preview } = parseReplayFrame(line, mode);
+          if (mode === 'replay' && line.startsWith('{"playback":')) {
+            const { playback } = JSON.parse(line);
+            if (typeof playback?.paused !== 'boolean' || ![.5, 1, 1.5, 2].includes(playback.rate)) throw new Error('Invalid playback acknowledgement');
+            this.replayRate = playback.rate;
+            this.update({ ...this.view, paused: playback.paused, rate: playback.rate });
+            clearTimeout(timer);
+            if (!playback.paused) timer = setTimeout(() => stop('timeout'), replayFrameTimeout);
+            continue;
+          }
+          const { snapshot, preview, position, crossings } = parseReplayFrame(line, mode);
           if (mode === 'camera') this.cameraSnapshot = snapshot;
-          this.update({ mode, phase: 'running', preview, snapshot: mode === 'replay' ? snapshot : undefined });
+          this.update({ ...this.view, mode, phase: 'running', preview, ...(mode === 'replay' ? { snapshot, position, crossings } : {}) });
           clearTimeout(timer);
           timer = mode === 'camera' ? setTimeout(reconnecting, liveFrameTimeout) : setTimeout(() => stop('timeout'), replayFrameTimeout);
         }

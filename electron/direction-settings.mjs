@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 /** @typedef {[number, number]} Point */
 /** @typedef {{ a: Point, b: Point, forward: boolean }} DirectionLine */
+/** @typedef {{ left: number, top: number, right: number, bottom: number }} CountRegion */
+/** @typedef {{ line: DirectionLine | null, region: CountRegion | null }} CountSettings */
 
 /** @param {string} source */
 const sourceHash = source => createHash('sha256').update(source.trim(), 'utf8').digest('hex');
@@ -24,13 +26,28 @@ function validate(value) {
   return { a, b, forward };
 }
 
-/** @param {string} folder @param {string} source */
-export async function readDirection(folder, source) {
+/** @param {unknown} value @returns {CountSettings} */
+function validateSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid count settings');
+  const { line, region, ...extra } = /** @type {Record<string, unknown>} */ (value);
+  if (Object.keys(extra).length) throw new Error('Invalid count settings');
+  if (region === null) return { line: validate(line), region };
+  if (!region || typeof region !== 'object' || Array.isArray(region)) throw new Error('Invalid count region');
+  const { left, top, right, bottom, ...rest } = /** @type {Record<string, unknown>} */ (region);
+  const a = [left, top], b = [right, bottom];
+  if (Object.keys(rest).length || !validPoint(a) || !validPoint(b) || b[0]-a[0] < .01 || b[1]-a[1] < .01) {
+    throw new Error('Invalid count region');
+  }
+  return { line: validate(line), region: { left: a[0], top: a[1], right: b[0], bottom: b[1] } };
+}
+
+/** @param {string} folder @param {string} source @returns {Promise<CountSettings>} */
+export async function readCountSettings(folder, source) {
   const file = await open(settingsPath(folder, source), 'r').catch(error => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (!file) return null;
+  if (!file) return { line: null, region: null };
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > 2048) throw new Error('Invalid direction settings file');
@@ -42,29 +59,31 @@ export async function readDirection(folder, source) {
       size += bytesRead;
     }
     if (size > 2048) throw new Error('Invalid direction settings size');
-    return validate(JSON.parse(buffer.toString('utf8', 0, size)));
+    const saved = JSON.parse(buffer.toString('utf8', 0, size));
+    return saved && Object.hasOwn(saved, 'region') ? validateSettings(saved) : { line: validate(saved), region: null };
   } finally { await file.close(); }
 }
 
 /** @param {string} folder @param {string} source @param {unknown} value */
-export async function saveDirection(folder, source, value) {
-  const line = validate(value);
+export async function saveCountSettings(folder, source, value) {
+  const settings = validateSettings(value);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const temp = join(folder, `${randomUUID()}.tmp`);
   try {
-    await writeFile(temp, JSON.stringify(line) + '\n', { flag: 'wx', mode: 0o600 });
+    await writeFile(temp, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
     await rename(temp, settingsPath(folder, source));
   } finally { await rm(temp, { force: true }); }
 }
 
 /** @param {string} folder @param {string} job @param {string} source */
 export async function stageDirection(folder, job, source) {
-  // A damaged optional setting must not interrupt normal monitoring.
-  const line = await readDirection(folder, source).catch(() => null);
-  if (!line) return;
+  // Fail rather than silently counting the entire frame if a saved region is damaged.
+  const { line, region } = await readCountSettings(folder, source);
+  if (!line && !region) return;
   const folderInJob = join(job, 'PeopleCounter');
   await mkdir(folderInJob, { mode: 0o700 });
-  await writeFile(join(folderInJob, 'direction-lines.json'), JSON.stringify({
+  if (line) await writeFile(join(folderInJob, 'direction-lines.json'), JSON.stringify({
     source_hash: sourceHash(source), lines: [{ id: 'desktop-line', name: '方向计数', ...line }],
   }), { flag: 'wx', mode: 0o600 });
+  if (region) await writeFile(join(folderInJob, 'count-region.json'), JSON.stringify(region), { flag: 'wx', mode: 0o600 });
 }

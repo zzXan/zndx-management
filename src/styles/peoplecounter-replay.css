@@ -33,3 +33,31 @@
 .direction-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 55vh; }
 .direction-preview svg { position: absolute; inset: 0; width: 100%; height: 100%; color: #55e8ff; cursor: crosshair; }
 .direction-preview line { stroke: currentColor; stroke-width: 2px; }
+.count-modes { display: flex; gap: var(--space-sm); margin-top: var(--space-md); }
+.count-modes button[aria-pressed="true"] { border-color: var(--color-cyan); color: var(--color-cyan); }
+.count-region { fill: color-mix(in srgb, var(--color-cyan) 18%, transparent); stroke: var(--color-cyan); stroke-width: 2px; }
+
+.recording-workspace { position: absolute; inset: 36px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 20px; }
+.recording-header, .recording-player, .recording-stats { background: var(--gradient-panel); border: 1px solid var(--color-panel-border); border-radius: 8px; box-shadow: var(--shadow-panel); }
+.recording-header { display: flex; justify-content: space-between; align-items: center; padding: 18px 24px; gap: 16px; }
+.recording-header div { min-width: 0; }
+.recording-header h1, .recording-stats h2 { margin: 0; }
+.recording-header p { margin: 4px 0 0; color: var(--color-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.recording-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; min-height: 0; }
+.recording-player { display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
+.recording-screen { display: grid; place-items: center; text-align: center; color: var(--color-muted); background: #041022; }
+.recording-screen img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.recording-controls, .recording-tools { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.recording-status { margin-left: auto; color: var(--color-muted); }
+.recording-controls label { display: flex; align-items: center; gap: 8px; }
+.recording-stats { padding: 20px; }
+.recording-stats dl { margin: 20px 0; display: grid; gap: 10px; }
+.recording-stats dl div { background: #061226; border-radius: 6px; padding: 14px 16px; }
+.recording-stats dt, .recording-stats p { color: var(--color-muted); }
+.recording-stats dd { margin: 4px 0 0; font-size: 32px; color: var(--color-cyan); font-variant-numeric: tabular-nums; }
+.recording-tools { flex-wrap: wrap; padding: 0; }
+.recording-workspace button, .recording-controls select { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--color-panel-border); border-radius: 5px; background: #0a2140; color: var(--color-text); font: inherit; }
+.recording-workspace button:not(:disabled), .recording-controls select:not(:disabled) { cursor: pointer; }
+.recording-workspace :is(button, select):disabled { opacity: .5; }
+.recording-workspace :is(button, select):focus-visible { outline: 2px solid var(--color-cyan); outline-offset: 2px; }
+.recording-workspace button svg { width: 15px; height: 15px; }

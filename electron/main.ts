@@ -20,6 +20,7 @@ const video = new PeopleCounterVideo(
   process.env.ZHONGNAN_PEOPLECOUNTER_RTSP_FILE,
   path.join(app.getPath('userData'), 'direction-settings'),
   vault,
+  path.join(app.getPath('userData'), 'recording-count-settings'),
 );
 let window: BrowserWindow | null = null;
 
@@ -84,6 +85,8 @@ const videoHandlers = {
   read: () => video.read(), choose: (owner: BrowserWindow) => video.choose(owner),
   startCamera: (owner: BrowserWindow) => video.startCamera(owner),
   stop: () => video.stop(), reset: () => video.reset(),
+  restartReplay: (owner: BrowserWindow) => video.restartReplay(owner),
+  readReplaySettings: () => video.replaySettings(),
 };
 ipcMain.handle('peoplecounter:camera:read', (event, ...args: unknown[]) => {
   assertTrustedSender(event);
@@ -95,15 +98,25 @@ ipcMain.handle('peoplecounter:camera:save', (event, ...args: unknown[]) => {
   if (args.length !== 1) throw new Error('Unexpected camera arguments');
   return video.saveCameraSettings(args[0]);
 });
-ipcMain.handle('peoplecounter:direction:read', (event, ...args: unknown[]) => {
+ipcMain.handle('peoplecounter:count:read', (event, ...args: unknown[]) => {
   assertTrustedSender(event);
-  if (args.length) throw new Error('Unexpected direction arguments');
-  return video.directionSettings();
+  if (args.length) throw new Error('Unexpected count settings arguments');
+  return video.countSettings();
 });
-ipcMain.handle('peoplecounter:direction:save', (event, ...args: unknown[]) => {
+ipcMain.handle('peoplecounter:count:save', (event, ...args: unknown[]) => {
   assertTrustedSender(event);
-  if (args.length !== 1) throw new Error('Unexpected direction arguments');
-  return video.directionSettings({ line: args[0] });
+  if (args.length !== 1) throw new Error('Unexpected count settings arguments');
+  return video.countSettings({ settings: args[0] });
+});
+ipcMain.handle('peoplecounter:saveReplaySettings', (event, ...args: unknown[]) => {
+  assertTrustedSender(event);
+  if (args.length !== 1) throw new Error('Unexpected recording settings arguments');
+  return video.replaySettings({ settings: args[0] });
+});
+ipcMain.handle('peoplecounter:playback', (event, ...args: unknown[]) => {
+  assertTrustedSender(event);
+  if (args.length !== 2) throw new Error('Unexpected playback arguments');
+  return video.playback(args[0], args[1]);
 });
 for (const [action, handle] of Object.entries(videoHandlers)) {
   ipcMain.handle(`peoplecounter:${action}`, (event, ...args: unknown[]) => {

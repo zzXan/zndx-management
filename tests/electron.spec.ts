@@ -78,7 +78,55 @@ test('PeopleCounter 实时：主页自动出画面，断流后清屏并恢复', 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('方向计数入口通过真实 IPC 保存、读取并清除配置', async () => {
+test('实际 RTSP 检测：划定计数区域后只累计区域内的人', async ({}, info) => {
+  const { PEOPLECOUNTER_REPLAY_ROOT: root, PEOPLECOUNTER_REPLAY_PYTHON: python,
+    PEOPLECOUNTER_REGION_SAMPLE: sample, PEOPLECOUNTER_TEST_FFMPEG: ffmpeg } = process.env;
+  test.skip(!root || !python || !sample || !ffmpeg, '需要现有模型环境与专用双人区域测试样例');
+  test.setTimeout(150000);
+  const directory = await mkdtemp(path.join(tmpdir(), 'zhongnan-rtsp-region-'));
+  try {
+    const stream = await openRtspFixture(sample!, ffmpeg!);
+    try {
+      const config = path.join(directory, 'camera.url');
+      await writeFile(config, stream.url + '\n', { mode: 0o600 });
+      const app = await electron.launch({ args: [`--user-data-dir=${path.join(directory, 'profile')}`, ...appArgs()],
+        env: { ...process.env, ELECTRON_TEST: '0', ZHONGNAN_PEOPLECOUNTER_CSV: '',
+          ZHONGNAN_PEOPLECOUNTER_ROOT: root!, ZHONGNAN_PEOPLECOUNTER_PYTHON: python!,
+          ZHONGNAN_PEOPLECOUNTER_RTSP_FILE: config } });
+      try {
+        const page = await app.firstWindow();
+        const monitor = page.getByTestId('panel-monitor');
+        const total = page.getByTestId('panel-total').locator('strong');
+        await expect(total).toHaveText('2', { timeout: 55000 });
+        await monitor.getByRole('button', { name: '计数设置' }).click();
+        const dialog = page.getByRole('dialog', { name: '计数设置' });
+        await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
+        await dialog.getByRole('button', { name: '计数区域', exact: true }).click();
+        const canvas = dialog.getByTestId('direction-canvas');
+        await expect(canvas).toBeVisible();
+        const box = (await canvas.boundingBox())!;
+        await page.mouse.click(box.x + box.width * .62, box.y + box.height * .48);
+        await page.mouse.click(box.x + box.width * .96, box.y + box.height * .998);
+        await dialog.getByRole('button', { name: '保存', exact: true }).click();
+        await expect(dialog.getByRole('status')).toContainText('已保存');
+        await expect(canvas.locator('rect.count-region')).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => true));
+        await page.screenshot({ path: info.outputPath('count-region-settings.png'), animations: 'disabled' });
+        await dialog.getByRole('button', { name: '关闭' }).click();
+        await monitor.getByRole('button', { name: '停止监控' }).click();
+        await monitor.getByRole('button', { name: '连接监控' }).click();
+        await expect(total).toHaveText('1', { timeout: 55000 });
+        const preview = monitor.getByRole('img', { name: '实时分析预览' });
+        const first = await preview.getAttribute('src');
+        await expect.poll(() => preview.getAttribute('src'), { timeout: 15000 }).not.toBe(first);
+        await expect(total).toHaveText('1');
+        await page.screenshot({ path: info.outputPath('count-region-dashboard.png'), animations: 'disabled' });
+      } finally { await app.close(); }
+    } finally { await stream.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('计数设置通过真实 IPC 保存、读取并分别清除方向与区域', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'zhongnan-direction-ui-'));
   try {
     const config = path.join(directory, 'camera.url');
@@ -89,24 +137,30 @@ test('方向计数入口通过真实 IPC 保存、读取并清除配置', async 
     });
     try {
       const page = await app.firstWindow();
-      const entry = page.getByTestId('panel-monitor').getByRole('button', { name: '方向计数', exact: true });
+      const entry = page.getByTestId('panel-monitor').getByRole('button', { name: '计数设置', exact: true });
       await entry.click();
-      const settings = page.getByRole('dialog', { name: '方向计数设置' });
+      const settings = page.getByRole('dialog', { name: '计数设置' });
       await expect(settings).toBeVisible();
       await expect(settings.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
       await settings.getByRole('button', { name: '关闭' }).click();
-      await page.evaluate(() => window.buildingDesktop!.peopleCounter.saveDirection({ a:[.1,.5], b:[.9,.5], forward:true }));
+      await page.evaluate(() => window.buildingDesktop!.peopleCounter.saveCountSettings({ line: { a:[.1,.5], b:[.9,.5], forward:true }, region: { left:.2, top:.3, right:.8, bottom:.9 } }));
       await entry.click();
       await settings.getByRole('button', { name: '反转方向' }).click();
       await settings.getByRole('button', { name: '保存', exact: true }).click();
       await expect(settings.getByRole('status')).toContainText('已保存');
-      expect(await page.evaluate(() => window.buildingDesktop!.peopleCounter.readDirection())).toEqual({ a:[.1,.5], b:[.9,.5], forward:false });
+      expect(await page.evaluate(() => window.buildingDesktop!.peopleCounter.readCountSettings())).toEqual({ line: { a:[.1,.5], b:[.9,.5], forward:false }, region: { left:.2, top:.3, right:.8, bottom:.9 } });
       await page.evaluate(() => document.fonts.ready.then(() => true));
       await page.screenshot({ path: 'artifacts/direction-settings-electron.png', animations: 'disabled' });
       await settings.getByRole('button', { name: '清除计数线' }).click();
       await settings.getByRole('button', { name: '保存', exact: true }).click();
       await expect(settings.getByRole('status')).toContainText('已保存');
-      expect(await page.evaluate(() => window.buildingDesktop!.peopleCounter.readDirection())).toBeNull();
+      expect(await page.evaluate(() => window.buildingDesktop!.peopleCounter.readCountSettings())).toEqual({ line: null, region: { left:.2, top:.3, right:.8, bottom:.9 } });
+      await settings.getByRole('button', { name: '计数区域', exact: true }).click();
+      await expect(settings.getByText('已划定区域。', { exact: false })).toBeVisible();
+      await settings.getByRole('button', { name: '清除计数区域' }).click();
+      await settings.getByRole('button', { name: '保存', exact: true }).click();
+      await expect(settings.getByRole('status')).toContainText('已保存');
+      expect(await page.evaluate(() => window.buildingDesktop!.peopleCounter.readCountSettings())).toEqual({ line: null, region: null });
       await page.keyboard.press('Escape');
       await expect(entry).toBeFocused();
       await page.screenshot({ path: 'artifacts/direction-dashboard-electron.png', animations: 'disabled' });
@@ -127,7 +181,7 @@ test('监控卡片底部操作、连接设置和录像选择', async ({}, info) 
       const entry = toolbar.getByRole('button', { name: '监控设置' });
       const pick = toolbar.getByRole('button', { name: '选择录像' });
       await expect(badge).toHaveText('未配置');
-      await expect(toolbar.getByRole('button', { name: '方向计数' })).toBeVisible();
+      await expect(toolbar.getByRole('button', { name: '计数设置' })).toBeVisible();
       await expect(monitor.locator('.panel-heading button')).toHaveCount(0);
       const cardBox = (await monitor.boundingBox())!;
       const barBox = (await toolbar.boundingBox())!;
@@ -195,16 +249,17 @@ test('监控卡片底部操作、连接设置和录像选择', async ({}, info) 
   } finally { await rm(profile, { recursive: true, force: true }); }
 });
 
-test('PeopleCounter 录像：原分析模块驱动预览与统计', async () => {
+test('PeopleCounter 录像：原分析模块驱动预览与统计', async ({}, info) => {
+  test.setTimeout(300_000);
   const { PEOPLECOUNTER_REPLAY_ROOT: root, PEOPLECOUNTER_REPLAY_PYTHON: python, PEOPLECOUNTER_REPLAY_SAMPLE: sample } = process.env;
   test.skip(!root || !python || !sample, '需要 PeopleCounter 运行环境与公开样例录像');
   const app = await electron.launch({
-    args: appArgs(),
+    args: appArgs(), timeout: 90000,
     env: { ...process.env, ELECTRON_TEST: '0', ZHONGNAN_PEOPLECOUNTER_CSV: '', ZHONGNAN_PEOPLECOUNTER_RTSP_FILE: '',
       ZHONGNAN_PEOPLECOUNTER_ROOT: root!, ZHONGNAN_PEOPLECOUNTER_PYTHON: python! },
   });
   try {
-    const page = await app.firstWindow();
+    const page = await app.firstWindow({ timeout: 90000 });
     const monitor = page.getByTestId('panel-monitor');
     await expect(page.getByTestId('panel-total')).toContainText('48,732');
     await app.evaluate(({ dialog }) => {
@@ -219,20 +274,47 @@ test('PeopleCounter 录像：原分析模块驱动预览与统计', async () => 
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [video] });
     }, sample!);
     await choose.click();
-    const image = monitor.getByRole('img', { name: '录像分析预览' });
-    await expect(image).toBeVisible({ timeout: 45000 });
+    const replay = page.getByRole('region', { name: '录像分析' });
+    await expect(replay).toBeVisible({ timeout: 10000 });
+    const image = replay.getByRole('img', { name: '录像分析预览' });
+    await expect(image).toBeVisible({ timeout: 95000 });
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
-    await expect(page.getByTestId('panel-total').locator('.metric-text strong')).toHaveText('2', { timeout: 45000 });
-    await expect(page.getByTestId('panel-online').locator('.metric-text strong')).toHaveText('—');
-    await expect(page.getByTestId('panel-entries').locator('.metric-text strong')).toHaveText('—');
-    await expect(page.getByText(/^● 录像分析 · \d{4}-\d{2}-\d{2}$/)).toBeVisible();
-    await expect(page.locator('.metric-card .sparkline')).toHaveCount(4);
-    await expect(page.locator('.offline-chart-note')).toHaveCount(0);
-    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())).toEqual([1648, 928]);
+    await expect(replay.getByTestId('recording-total')).toHaveText('2', { timeout: 95000 });
+    await expect(monitor).toHaveCount(0);
+    await replay.getByRole('button', { name: '暂停', exact: true }).click();
+    await expect(replay.getByRole('status')).toHaveText('已暂停');
+    const frozen = await image.getAttribute('src');
+    const position = await replay.getByTestId('recording-position').textContent();
+    const rate = replay.getByRole('combobox', { name: '播放倍率' });
+    await rate.selectOption('2');
+    await expect(rate).toHaveValue('2');
+    await expect(replay.getByRole('status')).toHaveText('已暂停');
+    await page.waitForTimeout(1200);
+    expect(await image.getAttribute('src')).toBe(frozen);
+    await expect(replay.getByTestId('recording-position')).toHaveText(position!);
+    await expect(replay.getByTestId('recording-total')).toHaveText('2');
+    await replay.getByRole('button', { name: '计数设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '录像计数设置' });
+    await settings.getByRole('button', { name: '计数区域', exact: true }).click();
+    const canvas = settings.getByTestId('direction-canvas');
+    await expect(canvas).toBeVisible();
+    await expect(settings.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
+    const rect = (await canvas.boundingBox())!;
+    await page.mouse.click(rect.x + rect.width * .62, rect.y + rect.height * .48);
+    await page.mouse.click(rect.x + rect.width * .96, rect.y + rect.height * .998);
+    await settings.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(settings.getByRole('status')).toContainText('已保存');
+    await settings.getByRole('button', { name: '关闭', exact: true }).click();
+    await replay.getByRole('button', { name: '播放', exact: true }).click();
+    await expect(replay.getByRole('status')).toHaveText('分析完成', { timeout: 95000 });
+    await expect(replay.getByTestId('recording-total')).toHaveText('2');
+    await replay.getByRole('button', { name: '从头分析', exact: true }).click();
+    await expect(replay.getByTestId('recording-total')).toHaveText('1', { timeout: 95000 });
+    await expect(replay.getByRole('status')).toHaveText('分析完成', { timeout: 95000 });
+    await expect(replay.getByTestId('recording-total')).toHaveText('1');
     await page.evaluate(() => document.fonts.ready.then(() => true));
-    await page.screenshot({ path: 'artifacts/peoplecounter-replay.png', animations: 'disabled' });
-    await expect(monitor.getByText('分析完成', { exact: true })).toBeVisible({ timeout: 45000 });
-    await monitor.getByRole('button', { name: '返回看板', exact: true }).click();
+    await page.screenshot({ path: info.outputPath('recording-workspace.png'), animations: 'disabled' });
+    await replay.getByRole('button', { name: '返回看板', exact: true }).click();
     await expect(page.getByTestId('panel-total')).toContainText('48,732');
     await expect(image).toHaveCount(0);
   } finally { await app.close(); }
@@ -354,7 +436,7 @@ test('真实 Electron 窗口、规则交互、隔离和下载', async ({}, testI
     expect(await page.evaluate(() => typeof (window as unknown as { require?: unknown }).require)).toBe('undefined');
     expect(await page.evaluate(() => window.buildingDesktop?.getAppInfo())).toMatchObject({ name: '中南大楼智能综合系统', stage: 1 });
     expect(await page.evaluate(() => Object.keys(window.buildingDesktop ?? {}).sort())).toEqual(['getAppInfo', 'peopleCounter', 'readDashboard']);
-    expect(await page.evaluate(() => Object.keys(window.buildingDesktop?.peopleCounter ?? {}).sort())).toEqual(['choose', 'read', 'readCameraSettings', 'readDirection', 'reset', 'saveCameraSettings', 'saveDirection', 'startCamera', 'stop']);
+    expect(await page.evaluate(() => Object.keys(window.buildingDesktop?.peopleCounter ?? {}).sort())).toEqual(['choose', 'playback', 'read', 'readCameraSettings', 'readCountSettings', 'readReplaySettings', 'reset', 'restartReplay', 'saveCameraSettings', 'saveCountSettings', 'saveReplaySettings', 'startCamera', 'stop']);
     expect(await page.evaluate(() => window.buildingDesktop?.readDashboard())).toMatchObject({ source: 'demo', regions: [{ name: '大堂', count: 892 }, {}, {}, {}] });
     await expect.poll(() => page.evaluate(async () => {
       const faces = await document.fonts.load('26px "Noto Sans SC"', '中南大楼智能综合系统');
